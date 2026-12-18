@@ -1,27 +1,49 @@
 name: News Bot
 on:
   schedule:
-  - cron: '35 23 * * 0-4'  # 기존보다 1시간 일찍
+    # 한국 시간 평일 08:05 / 08:25 / 08:45 / 09:05 / 09:25 / 09:45 (cron은 UTC 기준)
+    # 여러 번 실행해도 먼저 도착한 1번만 보내고 나머지는 자동으로 건너뜀
+    - cron: '5,25,45 23 * * 0-4'   # 08:05~08:45 KST (월~금)
+    - cron: '5,25,45 0 * * 1-5'    # 09:05~09:45 KST (월~금)
   workflow_dispatch:
+
+permissions:
+  contents: write   # '오늘 보냄' 기록(last_sent.txt) 저장용
+
+concurrency:
+  group: news-bot   # 여러 실행이 한꺼번에 와도 하나씩 차례로 실행 (중복 전송 방지)
+  cancel-in-progress: false
+
 jobs:
   run-news-bot:
     runs-on: ubuntu-latest
-    
+
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Set up Python
       uses: actions/setup-python@v5
       with:
         python-version: '3.12'
-    
+
     - name: Install dependencies
       run: |
         pip install --upgrade pip
         pip install feedparser requests slack-sdk certifi
-    
+
     - name: Run news bot
       env:
         SLACK_TOKEN: ${{ secrets.SLACK_TOKEN }}
         SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
       run: python news_bot.py
+
+    - name: Save sent record
+      run: |
+        if [ -n "$(git status --porcelain last_sent.txt)" ]; then
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add last_sent.txt
+          git commit -m "chore: news sent $(cat last_sent.txt)"
+          git pull --rebase
+          git push
+        fi

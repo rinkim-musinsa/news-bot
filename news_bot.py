@@ -18,6 +18,35 @@ CHANNEL = os.getenv('SLACK_CHANNEL', '#all-ta-re_news')
 # 한국 시간대 설정
 KST = timezone(timedelta(hours=9))
 
+# 오늘 이미 보냈는지 기록하는 파일
+SENT_FILE = 'last_sent.txt'
+
+
+def get_target_date():
+    """이번 실행이 '어느 날짜' 브리핑인지 계산
+
+    GitHub가 실행을 늦게 시작해도 날짜가 꼬이지 않도록,
+    한국 시간 기준 8시간 전 날짜를 사용 (예: 금요일 새벽 2시 실행 → 목요일 브리핑)
+    주말로 계산되면 금요일 브리핑으로 봄
+    """
+    d = (datetime.now(KST) - timedelta(hours=8)).date()
+    while d.weekday() >= 5:  # 5=토, 6=일
+        d -= timedelta(days=1)
+    return d
+
+
+def already_sent(target_date):
+    try:
+        with open(SENT_FILE, encoding='utf-8') as f:
+            return f.read().strip() == target_date.isoformat()
+    except FileNotFoundError:
+        return False
+
+
+def mark_sent(target_date):
+    with open(SENT_FILE, 'w', encoding='utf-8') as f:
+        f.write(target_date.isoformat() + '\n')
+
 # 디버깅: 환경변수 확인
 print("=== 환경변수 디버깅 ===")
 print(f"SLACK_TOKEN: {SLACK_TOKEN[:15] + '...' if SLACK_TOKEN else 'None'}")
@@ -61,11 +90,9 @@ class NewsBot:
         """채용 뉴스 가져오기"""
         return self.get_google_news_rss('채용 구인', count)
     
-    def create_message(self, all_news):
+    def create_message(self, all_news, target_date):
         """슬랙 메시지 생성"""
-        # 한국 시간으로 날짜 가져오기
-        kst_now = datetime.now(KST)
-        message = f"📰 *IT 뉴스 브리핑* - {kst_now.strftime('%m/%d')}\n\n"
+        message = f"📰 *IT 뉴스 브리핑* - {target_date.strftime('%m/%d')}\n\n"
         
         # 회사별 뉴스
         for company in self.companies:
@@ -103,6 +130,16 @@ class NewsBot:
     def run(self):
         """전체 뉴스봇 실행"""
         print("🚀 뉴스봇 시작!")
+
+        target_date = get_target_date()
+        is_manual = os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+        print(f"📅 {target_date} 브리핑 (현재 {datetime.now(KST):%m/%d %H:%M} KST)")
+
+        # 예약 실행은 하루 한 번만 (수동 실행은 항상 전송)
+        if not is_manual and already_sent(target_date):
+            print("⏭️ 오늘 브리핑은 이미 보냈어요. 종료합니다.")
+            return
+
         print("🔍 뉴스 수집 중...")
         
         all_news = {}
@@ -116,9 +153,10 @@ class NewsBot:
         all_news['jobs'] = self.get_job_news(5)
         
         # 메시지 생성 및 전송
-        message = self.create_message(all_news)
+        message = self.create_message(all_news, target_date)
         
         if self.send_to_slack(message):
+            mark_sent(target_date)
             print("✅ 뉴스 전송 완료!")
         else:
             print("❌ 뉴스 전송 실패")
